@@ -1,0 +1,38 @@
+SISTEMA INTEGRAL DE RECLUTAMIENTO Y SELECCIÓN (SIRS) - MECHARV S.A.
+GUÍA DE INSTALACIÓN LOCAL EN DISCO C:\ Y ARRANQUE AUTOMÁTICO (.VBS)
+====================================================================
+
+1. REQUISITO PREVIO EN EL PC WINDOWS
+   - Instalar Node.js LTS (v20 o superior) desde https://nodejs.org/
+
+2. UBICACIÓN EN DISCO LOCAL C:\
+   - Copie la carpeta completa del proyecto a:
+     C:\SIRS_MECHARV\
+
+   La estructura de carpetas adjuntas quedará así:
+     C:\SIRS_MECHARV\
+       ├── database\            <- Base de datos local (sirs_data.json)
+       │    └── backups\        <- Respaldos automáticos y manuales
+       ├── uploads\             <- Currículums e informes confidenciales
+       ├── local-launcher\
+       │    ├── Iniciar_SIRS_MECHARV.vbs
+       │    └── Instalar_AutoInicio_Windows.bat
+       ├── server.ts
+       └── ...
+
+3. INSTALACIÓN DE DEPENDENCIAS Y COMPILACIÓN (SOLO LA PRIMERA VEZ)
+   Abra PowerShell o CMD en C:\SIRS_MECHARV y ejecute:
+     npm install
+     npm run build
+
+   (Opcional para IA documental OCR en modo local):
+   Cree un archivo .env en C:\SIRS_MECHARV\.env con:
+     GEMINI_API_KEY="SU_CLAVE_GEMINI"
+
+4. ACTIVAR INICIO AUTOMÁTICO CON WINDOWS (.VBS)
+   - Haga doble clic en:
+     C:\SIRS_MECHARV\local-launcher\Instalar_AutoInicio_Windows.bat
+   - Esto registra "Iniciar_SIRS_MECHARV.vbs" en el Inicio de Windows
+     y crea un acceso directo en el Escritorio.
+   - Cada vez que encienda el PC, el servidor arrancará en segundo plano
+     sin ventanas molestas y abrirá http://localhost:3000 automáticamente.

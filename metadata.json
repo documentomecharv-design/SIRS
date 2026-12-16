@@ -1,0 +1,6 @@
+{
+  "name": "SIRS MECHARV S.A.",
+  "description": "Sistema Integral de Reclutamiento y Selección de Personal (SIRS) para MECHARV S.A. con gestión de candidatos, tablero Kanban, evaluaciones confidenciales, IA documental y base de datos local.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
