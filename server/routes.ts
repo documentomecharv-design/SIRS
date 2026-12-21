@@ -1019,3 +1019,5 @@ export function createApiRouter(): express.Router {
       if (!fs.existsSync(fullPath)) {
         res.status(404).json({ error: 'El archivo físico no existe en el almacenamiento actual.' });
         return;
+        }
+          }
