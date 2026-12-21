@@ -7,9 +7,9 @@
     "dev": "tsx server.ts",
     "start": "node server.ts",
     "build": "vite build",
-    "vercel-build": "vite build && esbuild api/index.ts --bundle --platform=node --format=esm --packages=external --outfile=api/index.js",
+    "vercel-build": "vite build && esbuild api/index.ts --bundle --platform=node --format=esm --packages=external --outfile=server-dist/api-handler.mjs",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js api/index.js",
+    "clean": "rm -rf dist server.js server-dist",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
