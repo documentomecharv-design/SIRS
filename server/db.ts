@@ -124,10 +124,6 @@ const DEFAULT_POSITIONS: JobPosition[] = [
   },
 ];
 
-function createDefaultChecklist(): Candidate['contratacion'] {
-  return undefined;
-}
-
 function buildSeedCandidates(): Candidate[] {
   return [
     {
@@ -222,4 +218,95 @@ function buildSeedCandidates(): Candidate[] {
         autorizadoPor: 'Dirección RRHH MECHARV',
         fechaDecision: daysAgoIso(2),
       },
-      contrat
+      historialEtapas: [],
+    },
+  ] as unknown as Candidate[];
+}
+
+export function createDefaultDatabase(): SirsDatabase {
+  const now = new Date().toISOString();
+  const events: CalendarEvent[] = [
+    {
+      id: 'evt-1',
+      titulo: 'Revisión documental y firma contrato — Matías Rojas',
+      tipo: 'Contratación',
+      fechaInicio: daysFromNowIso(1, 10),
+      fechaFin: daysFromNowIso(1, 11),
+      candidatoId: 'cand-101',
+      candidatoNombre: 'Matías Ignacio Rojas Herrera',
+      responsable: 'Equipo RRHH MECHARV',
+      ubicacion: 'Oficina RRHH MECHARV',
+      estado: 'Programado',
+      notas: 'Verificar examen preocupacional y datos bancarios.',
+      creadoEn: now,
+    } as CalendarEvent,
+  ];
+
+  const auditLogs: AuditLogEntry[] = [
+    {
+      id: `aud-${crypto.randomUUID()}`,
+      fechaHora: now,
+      usuarioId: 'system',
+      usuarioNombre: 'Sistema SIRS',
+      rol: 'administrador' as UserRole,
+      accion: 'SEED_DATABASE',
+      entidad: 'database',
+      entidadId: 'sirs_data.json',
+      detalle: 'Base de datos inicializada en runtime.',
+    } as AuditLogEntry,
+  ];
+
+  return {
+    version: 1,
+    updatedAt: now,
+    users: [],
+    stages: DEFAULT_STAGES,
+    positions: DEFAULT_POSITIONS,
+    candidates: buildSeedCandidates(),
+    events,
+    auditLogs,
+  } as unknown as SirsDatabase;
+}
+
+export function loadDatabase(): SirsDatabase {
+  ensureLocalDirectories();
+  if (!fs.existsSync(DB_FILE_PATH)) {
+    const initial = createDefaultDatabase();
+    saveDatabase(initial);
+    return initial;
+  }
+
+  try {
+    const raw = fs.readFileSync(DB_FILE_PATH, 'utf-8');
+    const parsed = JSON.parse(raw) as SirsDatabase;
+    return parsed;
+  } catch {
+    const fallback = createDefaultDatabase();
+    saveDatabase(fallback);
+    return fallback;
+  }
+}
+
+export function saveDatabase(db: SirsDatabase): void {
+  ensureLocalDirectories();
+  db.updatedAt = new Date().toISOString();
+  const tmpPath = `${DB_FILE_PATH}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf-8');
+  fs.renameSync(tmpPath, DB_FILE_PATH);
+}
+
+export function createBackup(reason = 'manual'): string {
+  ensureLocalDirectories();
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const backupPath = path.resolve(BACKUPS_DIR, `sirs_backup_${reason}_${stamp}.json`);
+  const db = loadDatabase();
+  fs.writeFileSync(backupPath, JSON.stringify(db, null, 2), 'utf-8');
+  return backupPath;
+}
+
+export function resetDatabaseSeed(): SirsDatabase {
+  createBackup('pre_reset');
+  const fresh = createDefaultDatabase();
+  saveDatabase(fresh);
+  return fresh;
+}
