@@ -1,6 +1,6 @@
 import express from 'express';
-import { createApiRouter } from '../server/routes.ts';
-import { ensureLocalDirectories } from '../server/db.ts';
+import { createApiRouter } from '../server/routes';
+import { ensureLocalDirectories } from '../server/db';
 
 ensureLocalDirectories();
 
