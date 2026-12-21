@@ -295,13 +295,25 @@ export function saveDatabase(db: SirsDatabase): void {
   fs.renameSync(tmpPath, DB_FILE_PATH);
 }
 
-export function createBackup(reason = 'manual'): string {
-  ensureLocalDirectories();
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const backupPath = path.resolve(BACKUPS_DIR, `sirs_backup_${reason}_${stamp}.json`);
-  const db = loadDatabase();
-  fs.writeFileSync(backupPath, JSON.stringify(db, null, 2), 'utf-8');
-  return backupPath;
+export function createDatabaseBackup(reason = 'manual'): string {
+  return createBackup(reason);
+}
+
+export function appendAuditLog(
+  db: SirsDatabase,
+  entry: Omit<AuditLogEntry, 'id' | 'fechaHora'> & { fechaHora?: string }
+): AuditLogEntry {
+  const record = {
+    id: `aud-${crypto.randomUUID()}`,
+    fechaHora: entry.fechaHora ?? new Date().toISOString(),
+    ...entry,
+  } as AuditLogEntry;
+
+  if (!Array.isArray(db.auditLogs)) {
+    db.auditLogs = [];
+  }
+  db.auditLogs.unshift(record);
+  return record;
 }
 
 export function resetDatabaseSeed(): SirsDatabase {
