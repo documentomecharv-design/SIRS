@@ -90,26 +90,6 @@ function daysBetween(isoFrom: string, toDate = new Date()): number {
   return Math.max(0, Math.floor((toDate.getTime() - from) / (1000 * 60 * 60 * 24)));
 }
 
-function buildInitialHiring(candidate: Candidate, position?: JobPosition): HiringRecord {
-  return {
-    cargoContratado: position?.titulo || candidate.cargoTitulo,
-    area: position?.area || candidate.area,
-    centroCosto: position?.centroCosto || 'CC-100 General',
-    fechaIngresoEstimada: '',
-    tipoContrato: 'Plazo fijo',
-    rentaAcordada: candidate.pretensionRenta || position?.rentaReferencia || 0,
-    estadoProceso: 'Pendiente documentación',
-    documentos: [
-      { id: 'doc-1', nombre: 'Cédula de identidad vigente', requerido: true, recibido: false },
-      { id: 'doc-2', nombre: 'Certificado de antecedentes', requerido: true, recibido: false },
-      { id: 'doc-3', nombre: 'Examen preocupacional / aptitud laboral', requerido: true, recibido: false },
-      { id: 'doc-4', nombre: 'Certificado AFP y Salud (Fonasa/Isapre)', requerido: true, recibido: false },
-      { id: 'doc-5', nombre: 'Datos bancarios para remuneraciones', requerido: true, recibido: false },
-    ],
-    observaciones: '',
-  } as unknown as HiringRecord;
-}
-
 function computeAlerts(db: SirsDatabase): SystemAlert[] {
   const alerts: SystemAlert[] = [];
   const now = new Date();
@@ -118,6 +98,7 @@ function computeAlerts(db: SirsDatabase): SystemAlert[] {
   for (const c of db.candidates) {
     if (c.archivado || c.etapaActual === 'contratado' || c.etapaActual === 'descartado') continue;
 
+    // 1. Candidatos sin contactar
     if (c.estadoContacto === 'Pendiente' && daysBetween(c.fechaIngresoSistema, now) >= settings.diasAlertaSinContacto) {
       alerts.push({
         id: `alt-cnt-${c.id}`,
@@ -133,6 +114,7 @@ function computeAlerts(db: SirsDatabase): SystemAlert[] {
       });
     }
 
+    // 2. Referencias pendientes
     if (
       settings.alertarReferenciasPendientes &&
       (c.etapaActual === 'referencias' || c.resultadoReferencias === 'Pendiente') &&
@@ -144,7 +126,7 @@ function computeAlerts(db: SirsDatabase): SystemAlert[] {
         tipo: 'referencias_pendientes',
         severidad: 'media',
         titulo: 'Verificación de referencias pendiente',
-        descripcion: 'Falta cerrar resultado favorable/desfavorable de referencias laborales.',
+        descripcion: `Falta cerrar resultado favorable/desfavorable de referencias laborales.`,
         candidatoId: c.id,
         candidatoNombre: c.nombreCompleto,
         cargoTitulo: c.cargoTitulo,
@@ -153,6 +135,7 @@ function computeAlerts(db: SirsDatabase): SystemAlert[] {
       });
     }
 
+    // 3. Examen psicológico pendiente
     if (
       settings.alertarPsicologicosPendientes &&
       c.etapaActual === 'psicologico' &&
@@ -174,7 +157,11 @@ function computeAlerts(db: SirsDatabase): SystemAlert[] {
       });
     }
 
-    if (c.etapaActual === 'tecnico' && c.entrevistaTecnica.resultado === 'Pendiente de evaluación') {
+    // 4. Entrevista técnica pendiente / sin resultado
+    if (
+      c.etapaActual === 'tecnico' &&
+      c.entrevistaTecnica.resultado === 'Pendiente de evaluación'
+    ) {
       alerts.push({
         id: `alt-tec-${c.id}`,
         tipo: 'evaluacion_sin_resultado',
@@ -189,6 +176,7 @@ function computeAlerts(db: SirsDatabase): SystemAlert[] {
       });
     }
 
+    // 5. Detenido en una etapa demasiado tiempo
     const daysInStage = daysBetween(c.fechaUltimoCambioEtapa, now);
     if (daysInStage >= settings.diasAlertaEstancado) {
       alerts.push({
@@ -205,7 +193,12 @@ function computeAlerts(db: SirsDatabase): SystemAlert[] {
       });
     }
 
-    if (settings.alertarDocumentacionPendiente && c.etapaActual === 'contratacion' && c.contratacion) {
+    // 6. Contratación pendiente de documentación
+    if (
+      settings.alertarDocumentacionPendiente &&
+      c.etapaActual === 'contratacion' &&
+      c.contratacion
+    ) {
       const missingDocs = c.contratacion.documentos.filter((d) => d.requerido && !d.recibido);
       if (missingDocs.length > 0) {
         alerts.push({
@@ -224,6 +217,7 @@ function computeAlerts(db: SirsDatabase): SystemAlert[] {
     }
   }
 
+  // 7. Entrevistas/exámenes próximos (próximas 48 horas)
   if (settings.alertarEntrevistasProximas) {
     for (const evt of db.calendarEvents) {
       if (evt.estado !== 'Programada') continue;
@@ -304,11 +298,12 @@ export function createApiRouter(): express.Router {
 
     let user = db.users.find((u) => u.email.toLowerCase() === normalizedEmail);
 
+    // Support env ADMIN_PASSCODE override for admin login
     if (envPass && verifyEnvPasscode(password, envPass)) {
       if (!user) {
         const { hash, salt } = hashPassword(crypto.randomBytes(16).toString('hex'));
         user = {
-          id: 'usr-admin-env',
+          id: `usr-admin-env`,
           nombre: 'Administrador MECHARV',
           email: normalizedEmail,
           role: 'ADMIN',
@@ -324,9 +319,11 @@ export function createApiRouter(): express.Router {
         res.status(401).json({ error: 'Credenciales inválidas.' });
         return;
       }
-    } else if (!user || !user.activo || !verifyPassword(password, user.passwordHash, user.passwordSalt)) {
-      res.status(401).json({ error: 'Correo o contraseña incorrectos.' });
-      return;
+    } else {
+      if (!user || !user.activo || !verifyPassword(password, user.passwordHash, user.passwordSalt)) {
+        res.status(401).json({ error: 'Correo o contraseña incorrectos.' });
+        return;
+      }
     }
 
     user.ultimoAcceso = new Date().toISOString();
@@ -340,13 +337,14 @@ export function createApiRouter(): express.Router {
     res.json({ user: req.user });
   });
 
-  // ---------------- USERS ----------------
+  // ---------------- USERS (ADMIN) ----------------
   router.get('/users', requireAuth, (req: AuthenticatedRequest, res) => {
     const db = loadDatabase();
     if (req.user!.role === 'ADMIN' || req.user!.role === 'RRHH') {
       res.json({ users: db.users.map(toPublicUser) });
       return;
     }
+    // Non-admin roles only see minimal directory for responsible dropdowns
     res.json({
       users: db.users
         .filter((u) => u.activo)
@@ -418,7 +416,7 @@ export function createApiRouter(): express.Router {
     res.json({ user: toPublicUser(target) });
   });
 
-  // ---------------- STAGES ----------------
+  // ---------------- STAGES (CONFIGURABLE WORKFLOW) ----------------
   router.get('/stages', requireAuth, (_req, res) => {
     const db = loadDatabase();
     res.json({ stages: [...db.stages].sort((a, b) => a.orden - b.orden) });
@@ -496,7 +494,7 @@ export function createApiRouter(): express.Router {
     res.json({ ok: true });
   });
 
-  // ---------------- POSITIONS ----------------
+  // ---------------- POSITIONS / CARGOS ----------------
   router.get('/positions', requireAuth, (_req, res) => {
     const db = loadDatabase();
     res.json({ positions: db.positions });
@@ -760,6 +758,7 @@ export function createApiRouter(): express.Router {
     res.json({ candidate: sanitizeCandidateForRole(candidate, req.user!.role) });
   });
 
+  // ETAPA 2: Contactar candidato
   router.post('/candidates/:id/contacts', requireAuth, requireRoles('ADMIN', 'RRHH'), (req: AuthenticatedRequest, res) => {
     const db = loadDatabase();
     const candidate = db.candidates.find((c) => c.id === req.params.id);
@@ -805,6 +804,7 @@ export function createApiRouter(): express.Router {
     res.json({ candidate: sanitizeCandidateForRole(candidate, req.user!.role) });
   });
 
+  // ETAPA 3: Referencias laborales
   router.post('/candidates/:id/references', requireAuth, requireRoles('ADMIN', 'RRHH'), (req: AuthenticatedRequest, res) => {
     const db = loadDatabase();
     const candidate = db.candidates.find((c) => c.id === req.params.id);
@@ -832,6 +832,7 @@ export function createApiRouter(): express.Router {
       aspectosMejorar: b.aspectosMejorar?.trim() || '',
       observaciones: b.observaciones?.trim() || '',
       resultado: b.resultado,
+      archivoId: b.archivoId,
       registradoPor: req.user!.nombre,
       registradoEn: now,
     };
@@ -842,99 +843,173 @@ export function createApiRouter(): express.Router {
       fecha: now,
       usuario: req.user!.nombre,
       etapa: 'Referencias',
-      accion: 'Referencia laboral registrada',
-      detalle: `${ref.empresaAnterior} — Resultado: ${ref.resultado}`,
+      accion: 'Referencia laboral verificada',
+      detalle: `${ref.empresaAnterior} (${ref.personaReferencia}): ${ref.resultado}`,
     });
     appendAuditLog(db, req.user!, 'REGISTRAR_REFERENCIA', 'Candidato', `Referencia ${ref.resultado} para ${candidate.nombreCompleto}`, candidate.id);
     saveDatabase(db);
     res.json({ candidate: sanitizeCandidateForRole(candidate, req.user!.role) });
   });
 
-  router.put('/candidates/:id/psychological', requireAuth, requireRoles('ADMIN', 'RRHH', 'PSICOLOGO'), (req: AuthenticatedRequest, res) => {
+  // ETAPA 4: Examen Psicológico (Confidencial: ADMIN, RRHH, PSICOLOGO)
+  router.put('/candidates/:id/psych', requireAuth, requireRoles('ADMIN', 'RRHH', 'PSICOLOGO'), (req: AuthenticatedRequest, res) => {
     const db = loadDatabase();
     const candidate = db.candidates.find((c) => c.id === req.params.id);
     if (!candidate) {
       res.status(404).json({ error: 'Candidato no encontrado.' });
       return;
     }
+    const b = req.body as Partial<Candidate['evaluacionPsicologica']> & { agendarEnCalendario?: boolean };
     const now = new Date().toISOString();
     candidate.evaluacionPsicologica = {
       ...candidate.evaluacionPsicologica,
-      ...(req.body as Partial<Candidate['evaluacionPsicologica']>),
+      fechaAgendada: b.fechaAgendada ?? candidate.evaluacionPsicologica.fechaAgendada,
+      psicologoNombre: b.psicologoNombre ?? (candidate.evaluacionPsicologica.psicologoNombre || req.user!.nombre),
+      psicologoId: b.psicologoId ?? candidate.evaluacionPsicologica.psicologoId,
+      modalidad: b.modalidad ?? candidate.evaluacionPsicologica.modalidad,
+      asistencia: b.asistencia ?? candidate.evaluacionPsicologica.asistencia,
+      informeArchivoId: b.informeArchivoId ?? candidate.evaluacionPsicologica.informeArchivoId,
+      conclusiones: b.conclusiones ?? candidate.evaluacionPsicologica.conclusiones,
+      observaciones: b.observaciones ?? candidate.evaluacionPsicologica.observaciones,
+      recomendacion: b.recomendacion ?? candidate.evaluacionPsicologica.recomendacion,
+      resultado: b.resultado ?? candidate.evaluacionPsicologica.resultado,
       actualizadoPor: req.user!.nombre,
       actualizadoEn: now,
     };
+
+    if (b.agendarEnCalendario && candidate.evaluacionPsicologica.fechaAgendada) {
+      upsertCalendarEvent(db, {
+        candidatoId: candidate.id,
+        candidatoNombre: candidate.nombreCompleto,
+        cargoTitulo: candidate.cargoTitulo,
+        tipo: 'Examen Psicológico',
+        fechaHora: candidate.evaluacionPsicologica.fechaAgendada,
+        responsableNombre: candidate.evaluacionPsicologica.psicologoNombre || req.user!.nombre,
+        modalidad: candidate.evaluacionPsicologica.modalidad,
+      });
+    }
+
     candidate.historialActividades.unshift({
       id: `act-${crypto.randomUUID().slice(0, 6)}`,
       fecha: now,
       usuario: req.user!.nombre,
       etapa: 'Examen Psicológico',
       accion: 'Evaluación psicológica actualizada',
-      detalle: `Resultado: ${candidate.evaluacionPsicologica.resultado}`,
+      detalle: `Resultado: ${candidate.evaluacionPsicologica.resultado}. Asistencia: ${candidate.evaluacionPsicologica.asistencia}`,
     });
-    appendAuditLog(db, req.user!, 'EVALUACION_PSICOLOGICA', 'Candidato', `Psicológico (${candidate.evaluacionPsicologica.resultado}) — ${candidate.nombreCompleto}`, candidate.id);
+    appendAuditLog(db, req.user!, 'ACTUALIZAR_PSICOLOGICO', 'Evaluación Confidencial', `Actualización psicológica de ${candidate.nombreCompleto} (${candidate.evaluacionPsicologica.resultado})`, candidate.id);
     saveDatabase(db);
     res.json({ candidate: sanitizeCandidateForRole(candidate, req.user!.role) });
   });
 
-  router.put('/candidates/:id/technical', requireAuth, requireRoles('ADMIN', 'RRHH', 'SUPERVISOR'), (req: AuthenticatedRequest, res) => {
+  // ETAPA 5: Entrevista Técnica (ADMIN, RRHH, SUPERVISOR)
+  router.put('/candidates/:id/tech', requireAuth, requireRoles('ADMIN', 'RRHH', 'SUPERVISOR'), (req: AuthenticatedRequest, res) => {
     const db = loadDatabase();
     const candidate = db.candidates.find((c) => c.id === req.params.id);
     if (!candidate) {
       res.status(404).json({ error: 'Candidato no encontrado.' });
       return;
     }
+    const b = req.body as Partial<Candidate['entrevistaTecnica']> & { agendarEnCalendario?: boolean };
     const now = new Date().toISOString();
     candidate.entrevistaTecnica = {
       ...candidate.entrevistaTecnica,
-      ...(req.body as Partial<Candidate['entrevistaTecnica']>),
+      fechaAgendada: b.fechaAgendada ?? candidate.entrevistaTecnica.fechaAgendada,
+      supervisorNombre: b.supervisorNombre ?? (candidate.entrevistaTecnica.supervisorNombre || req.user!.nombre),
+      supervisorId: b.supervisorId ?? candidate.entrevistaTecnica.supervisorId,
+      areaTecnica: b.areaTecnica ?? candidate.entrevistaTecnica.areaTecnica,
+      conocimientosEvaluar: Array.isArray(b.conocimientosEvaluar) ? b.conocimientosEvaluar : candidate.entrevistaTecnica.conocimientosEvaluar,
+      asistencia: b.asistencia ?? candidate.entrevistaTecnica.asistencia,
+      evaluacionConocimientos: b.evaluacionConocimientos ?? candidate.entrevistaTecnica.evaluacionConocimientos,
+      experienciaRelacionada: b.experienciaRelacionada ?? candidate.entrevistaTecnica.experienciaRelacionada,
+      evaluacionCompetencias: b.evaluacionCompetencias ?? candidate.entrevistaTecnica.evaluacionCompetencias,
+      fortalezas: b.fortalezas ?? candidate.entrevistaTecnica.fortalezas,
+      debilidades: b.debilidades ?? candidate.entrevistaTecnica.debilidades,
+      comentariosSupervisor: b.comentariosSupervisor ?? candidate.entrevistaTecnica.comentariosSupervisor,
+      recomendacionSupervisor: b.recomendacionSupervisor ?? candidate.entrevistaTecnica.recomendacionSupervisor,
+      informeArchivoId: b.informeArchivoId ?? candidate.entrevistaTecnica.informeArchivoId,
+      resultado: b.resultado ?? candidate.entrevistaTecnica.resultado,
       actualizadoPor: req.user!.nombre,
       actualizadoEn: now,
     };
+
+    if (b.agendarEnCalendario && candidate.entrevistaTecnica.fechaAgendada) {
+      upsertCalendarEvent(db, {
+        candidatoId: candidate.id,
+        candidatoNombre: candidate.nombreCompleto,
+        cargoTitulo: candidate.cargoTitulo,
+        tipo: 'Entrevista Técnica',
+        fechaHora: candidate.entrevistaTecnica.fechaAgendada,
+        responsableNombre: candidate.entrevistaTecnica.supervisorNombre || req.user!.nombre,
+        modalidad: 'Presencial',
+      });
+    }
+
     candidate.historialActividades.unshift({
       id: `act-${crypto.randomUUID().slice(0, 6)}`,
       fecha: now,
       usuario: req.user!.nombre,
       etapa: 'Entrevista Técnica',
-      accion: 'Entrevista técnica actualizada',
-      detalle: `Resultado: ${candidate.entrevistaTecnica.resultado}`,
+      accion: 'Evaluación técnica actualizada',
+      detalle: `Resultado: ${candidate.entrevistaTecnica.resultado}. Supervisor: ${candidate.entrevistaTecnica.supervisorNombre}`,
     });
-    appendAuditLog(db, req.user!, 'ENTREVISTA_TECNICA', 'Candidato', `Técnica (${candidate.entrevistaTecnica.resultado}) — ${candidate.nombreCompleto}`, candidate.id);
+    appendAuditLog(db, req.user!, 'ACTUALIZAR_TECNICA', 'Entrevista Técnica', `Evaluación técnica de ${candidate.nombreCompleto}: ${candidate.entrevistaTecnica.resultado}`, candidate.id);
     saveDatabase(db);
     res.json({ candidate: sanitizeCandidateForRole(candidate, req.user!.role) });
   });
 
-  router.put('/candidates/:id/decision', requireAuth, requireRoles('ADMIN', 'RRHH'), (req: AuthenticatedRequest, res) => {
+  // ETAPA 6: Evaluación y Decisión Final (ADMIN, RRHH)
+  router.put('/candidates/:id/final-decision', requireAuth, requireRoles('ADMIN', 'RRHH'), (req: AuthenticatedRequest, res) => {
     const db = loadDatabase();
     const candidate = db.candidates.find((c) => c.id === req.params.id);
     if (!candidate) {
       res.status(404).json({ error: 'Candidato no encontrado.' });
       return;
     }
+    const { estado, motivo } = req.body as { estado?: Candidate['decisionFinal']['estado']; motivo?: string };
+    if (!estado) {
+      res.status(400).json({ error: 'Debe seleccionar una decisión final.' });
+      return;
+    }
     const now = new Date().toISOString();
-    const body = req.body as Partial<Candidate['decisionFinal']>;
     candidate.decisionFinal = {
-      ...candidate.decisionFinal,
-      ...body,
-      autorizadoPor: body.autorizadoPor || req.user!.nombre,
-      fechaDecision: body.fechaDecision || now,
+      estado,
+      motivo: motivo?.trim() || '',
+      autorizadoPor: req.user!.nombre,
+      fechaDecision: now,
     };
-    if (body.estado === 'Avanza a contratación') {
+
+    if (estado === 'Avanza a contratación') {
       candidate.etapaActual = 'contratacion';
       candidate.fechaUltimoCambioEtapa = now;
+      candidate.proximaActividad = 'Gestionar documentación y contrato';
       if (!candidate.contratacion) {
         const pos = db.positions.find((p) => p.id === candidate.cargoId);
         candidate.contratacion = buildInitialHiring(candidate, pos);
       }
-    } else if (body.estado === 'Descartado') {
+    } else if (estado === 'Es descartado') {
       candidate.etapaActual = 'descartado';
       candidate.fechaUltimoCambioEtapa = now;
+      candidate.proximaActividad = 'Proceso cerrado';
+      if (candidate.historialPostulaciones[0]) {
+        candidate.historialPostulaciones[0].estadoFinal = 'Descartado';
+      }
     }
-    appendAuditLog(db, req.user!, 'DECISION_FINAL', 'Candidato', `Decisión ${candidate.decisionFinal.estado} — ${candidate.nombreCompleto}`, candidate.id);
+
+    candidate.historialActividades.unshift({
+      id: `act-${crypto.randomUUID().slice(0, 6)}`,
+      fecha: now,
+      usuario: req.user!.nombre,
+      etapa: 'Evaluación Final',
+      accion: `Decisión: ${estado}`,
+      detalle: motivo?.trim() || 'Decisión registrada por RRHH.',
+    });
+    appendAuditLog(db, req.user!, 'DECISION_FINAL', 'Candidato', `${candidate.nombreCompleto}: ${estado}`, candidate.id);
     saveDatabase(db);
     res.json({ candidate: sanitizeCandidateForRole(candidate, req.user!.role) });
   });
 
+  // ETAPA 7: Proceso de Contratación (ADMIN, RRHH)
   router.put('/candidates/:id/hiring', requireAuth, requireRoles('ADMIN', 'RRHH'), (req: AuthenticatedRequest, res) => {
     const db = loadDatabase();
     const candidate = db.candidates.find((c) => c.id === req.params.id);
@@ -942,63 +1017,145 @@ export function createApiRouter(): express.Router {
       res.status(404).json({ error: 'Candidato no encontrado.' });
       return;
     }
-    const pos = db.positions.find((p) => p.id === candidate.cargoId);
-    const body = req.body as Partial<HiringRecord> & { marcarContratado?: boolean };
-    candidate.contratacion = {
-      ...(candidate.contratacion || buildInitialHiring(candidate, pos)),
-      ...body,
-    } as HiringRecord;
-
+    const b = req.body as Partial<HiringRecord>;
     const now = new Date().toISOString();
-    if (body.marcarContratado) {
+    const pos = db.positions.find((p) => p.id === candidate.cargoId);
+    const existing = candidate.contratacion || buildInitialHiring(candidate, pos);
+
+    candidate.contratacion = {
+      ...existing,
+      cargoContratar: b.cargoContratar ?? existing.cargoContratar,
+      areaDepartamento: b.areaDepartamento ?? existing.areaDepartamento,
+      centroCosto: b.centroCosto ?? existing.centroCosto,
+      supervisorDirecto: b.supervisorDirecto ?? existing.supervisorDirecto,
+      rentaAcordada: typeof b.rentaAcordada === 'number' ? b.rentaAcordada : existing.rentaAcordada,
+      fechaIngreso: b.fechaIngreso ?? existing.fechaIngreso,
+      tipoContrato: b.tipoContrato ?? existing.tipoContrato,
+      jornadaLaboral: b.jornadaLaboral ?? existing.jornadaLaboral,
+      documentos: Array.isArray(b.documentos) ? b.documentos : existing.documentos,
+      estado: b.estado ?? existing.estado,
+      actualizadoPor: req.user!.nombre,
+      actualizadoEn: now,
+    };
+
+    if (candidate.contratacion.estado === 'Contratado') {
       candidate.etapaActual = 'contratado';
       candidate.fechaUltimoCambioEtapa = now;
+      candidate.proximaActividad = 'Contratación completada';
+      if (candidate.historialPostulaciones[0]) {
+        candidate.historialPostulaciones[0].estadoFinal = 'Contratado';
+      }
     }
-    appendAuditLog(db, req.user!, 'CONTRATACION', 'Candidato', `Contratación actualizada — ${candidate.nombreCompleto}`, candidate.id);
+
+    candidate.historialActividades.unshift({
+      id: `act-${crypto.randomUUID().slice(0, 6)}`,
+      fecha: now,
+      usuario: req.user!.nombre,
+      etapa: 'Contratación',
+      accion: `Estado: ${candidate.contratacion.estado}`,
+      detalle: `Renta acordada $${candidate.contratacion.rentaAcordada.toLocaleString('es-CL')} · Ingreso: ${candidate.contratacion.fechaIngreso}`,
+    });
+    appendAuditLog(db, req.user!, 'ACTUALIZAR_CONTRATACION', 'Contratación', `${candidate.nombreCompleto}: ${candidate.contratacion.estado}`, candidate.id);
     saveDatabase(db);
     res.json({ candidate: sanitizeCandidateForRole(candidate, req.user!.role) });
   });
 
-  router.post('/candidates/:id/archive', requireAuth, requireRoles('ADMIN', 'RRHH'), (req: AuthenticatedRequest, res) => {
+  // Re-postulación a nuevo cargo manteniendo historial
+  router.post('/candidates/:id/reapply', requireAuth, requireRoles('ADMIN', 'RRHH'), (req: AuthenticatedRequest, res) => {
     const db = loadDatabase();
     const candidate = db.candidates.find((c) => c.id === req.params.id);
     if (!candidate) {
       res.status(404).json({ error: 'Candidato no encontrado.' });
       return;
     }
-    const { motivo } = req.body as { motivo?: string };
-    candidate.archivado = true;
-    candidate.fechaArchivado = new Date().toISOString();
-    candidate.motivoArchivo = motivo?.trim() || 'Archivado por RRHH';
-    appendAuditLog(db, req.user!, 'ARCHIVAR_CANDIDATO', 'Candidato', `Archivado ${candidate.nombreCompleto}`, candidate.id);
+    const { cargoId } = req.body as { cargoId?: string };
+    const pos = db.positions.find((p) => p.id === cargoId);
+    if (!pos) {
+      res.status(400).json({ error: 'Debe seleccionar un cargo válido.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    candidate.cargoId = pos.id;
+    candidate.cargoTitulo = pos.titulo;
+    candidate.area = pos.area;
+    candidate.etapaActual = 'ingresado';
+    candidate.fechaUltimoCambioEtapa = now;
+    candidate.proximaActividad = 'Nueva postulación — Contactar candidato';
+    candidate.historialPostulaciones.unshift({
+      id: `hist-${crypto.randomUUID().slice(0, 6)}`,
+      cargoTitulo: pos.titulo,
+      area: pos.area,
+      fechaPostulacion: now,
+      estadoFinal: 'En Proceso',
+      responsable: req.user!.nombre,
+      observaciones: 'Re-postulación manteniendo ficha e historial previo.',
+    });
+    candidate.historialActividades.unshift({
+      id: `act-${crypto.randomUUID().slice(0, 6)}`,
+      fecha: now,
+      usuario: req.user!.nombre,
+      etapa: 'Ingresados',
+      accion: 'Nueva postulación registrada',
+      detalle: `Postula al cargo ${pos.titulo}`,
+    });
+    appendAuditLog(db, req.user!, 'REPOSTULACION', 'Candidato', `${candidate.nombreCompleto} postula a ${pos.titulo}`, candidate.id);
     saveDatabase(db);
-    res.json({ ok: true });
+    res.json({ candidate: sanitizeCandidateForRole(candidate, req.user!.role) });
   });
 
-  // ---------------- FILES / UPLOADS ----------------
-  router.post('/uploads', requireAuth, requireRoles('ADMIN', 'RRHH', 'PSICOLOGO'), upload.single('file'), (req: AuthenticatedRequest, res) => {
+  // ---------------- FILE UPLOADS & PROTECTED DOWNLOADS ----------------
+  router.post('/files/upload', requireAuth, upload.single('file'), (req: AuthenticatedRequest, res) => {
     if (!req.file) {
       res.status(400).json({ error: 'No se recibió ningún archivo.' });
       return;
     }
-    const categoria = (req.body?.categoria as StoredFileRef['categoria']) || 'documento';
+    const db = loadDatabase();
+    const categoria = (req.body.categoria || 'adicional') as StoredFileRef['categoria'];
+    const candidateId = req.body.candidateId as string | undefined;
+
     if (categoria === 'psicologico' && !canAccessPsychDetails(req.user!.role)) {
-      res.status(403).json({ error: 'Sin permisos para subir informes psicológicos.' });
+      fs.unlinkSync(req.file.path);
+      res.status(403).json({ error: 'No autorizado para subir informes psicológicos confidenciales.' });
       return;
     }
-    const db = loadDatabase();
+
     const fileRef: StoredFileRef = {
-      id: `file-${crypto.randomUUID().slice(0, 8)}`,
+      id: `fil-${crypto.randomUUID().slice(0, 8)}`,
       nombreOriginal: req.file.originalname,
       nombreAlmacenado: req.file.filename,
       mimeType: req.file.mimetype,
-      tamano: req.file.size,
-      categoria,
+      sizeBytes: req.file.size,
       subidoPor: req.user!.nombre,
       subidoEn: new Date().toISOString(),
+      confidencial: categoria === 'psicologico',
+      categoria,
     };
-    db.files.unshift(fileRef);
-    appendAuditLog(db, req.user!, 'SUBIR_ARCHIVO', 'Archivo', `${fileRef.nombreOriginal} (${categoria})`, fileRef.id);
+
+    db.files.push(fileRef);
+
+    if (candidateId) {
+      const candidate = db.candidates.find((c) => c.id === candidateId);
+      if (candidate) {
+        if (categoria === 'cv') {
+          candidate.cvArchivoId = fileRef.id;
+        } else if (categoria === 'psicologico') {
+          candidate.evaluacionPsicologica.informeArchivoId = fileRef.id;
+        } else if (categoria === 'tecnico') {
+          candidate.entrevistaTecnica.informeArchivoId = fileRef.id;
+        }
+        candidate.documentosAdicionales.unshift(fileRef);
+        candidate.historialActividades.unshift({
+          id: `act-${crypto.randomUUID().slice(0, 6)}`,
+          fecha: new Date().toISOString(),
+          usuario: req.user!.nombre,
+          etapa: candidate.etapaActual,
+          accion: `Archivo adjunto (${categoria})`,
+          detalle: fileRef.nombreOriginal,
+        });
+      }
+    }
+
+    appendAuditLog(db, req.user!, 'SUBIR_ARCHIVO', 'Documento', `Archivo ${fileRef.nombreOriginal} (${categoria})`, fileRef.id);
     saveDatabase(db);
     res.status(201).json({ file: fileRef });
   });
@@ -1010,14 +1167,400 @@ export function createApiRouter(): express.Router {
       res.status(404).json({ error: 'Archivo no encontrado.' });
       return;
     }
-    if (fileRef.categoria === 'psicologico' && !canAccessPsychDetails(req.user!.role)) {
-      res.status(403).json({ error: 'Acceso restringido a informes psicológicos.' });
+    if ((fileRef.confidencial || fileRef.categoria === 'psicologico') && !canAccessPsychDetails(req.user!.role)) {
+      appendAuditLog(db, req.user!, 'ACCESO_DENEGADO_CONFIDENCIAL', 'Documento', `Intento bloqueado de acceder a informe psicológico ${fileRef.id}`, fileRef.id);
+      saveDatabase(db);
+      res.status(403).json({ error: 'Documento confidencial restringido a Usuarios Autorizados (Admin, RRHH y Psicólogo).' });
       return;
     }
     try {
       const fullPath = resolveUploadFile(fileRef.nombreAlmacenado);
       if (!fs.existsSync(fullPath)) {
-        res.status(404).json({ error: 'El archivo físico no existe en el almacenamiento actual.' });
+        res.status(404).json({ error: 'Archivo físico no encontrado en ./uploads/.' });
         return;
-        }
-          }
+      }
+      const inline = req.query.inline === 'true';
+      res.setHeader('Content-Type', fileRef.mimeType || 'application/octet-stream');
+      res.setHeader(
+        'Content-Disposition',
+        `${inline ? 'inline' : 'attachment'}; filename="${encodeURIComponent(fileRef.nombreOriginal)}"`
+      );
+      fs.createReadStream(fullPath).pipe(res);
+    } catch {
+      res.status(400).json({ error: 'Ruta de archivo inválida.' });
+    }
+  });
+
+  // ---------------- AI DOCUMENT EXTRACTION & COMPARISON ----------------
+  router.post('/ai/extract-cv', requireAuth, requireRoles('ADMIN', 'RRHH'), upload.single('file'), async (req: AuthenticatedRequest, res) => {
+    if (!req.file) {
+      res.status(400).json({ error: 'Debe adjuntar un currículum (PDF, DOC, DOCX, JPG o PNG).' });
+      return;
+    }
+    const db = loadDatabase();
+    const fileRef: StoredFileRef = {
+      id: `fil-${crypto.randomUUID().slice(0, 8)}`,
+      nombreOriginal: req.file.originalname,
+      nombreAlmacenado: req.file.filename,
+      mimeType: req.file.mimetype,
+      sizeBytes: req.file.size,
+      subidoPor: req.user!.nombre,
+      subidoEn: new Date().toISOString(),
+      confidencial: false,
+      categoria: 'cv',
+    };
+    db.files.push(fileRef);
+    saveDatabase(db);
+
+    try {
+      const fullPath = resolveUploadFile(fileRef.nombreAlmacenado);
+      const extracted = await extractResumeWithAI(fullPath, fileRef.mimeType, fileRef.nombreOriginal);
+      appendAuditLog(db, req.user!, 'IA_OCR_CV', 'IA Documental', `Extracción automática de CV: ${fileRef.nombreOriginal}`, fileRef.id);
+      saveDatabase(db);
+      res.json({ extracted, file: fileRef });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Error al analizar el currículum con IA.';
+      res.status(500).json({ error: message, file: fileRef });
+    }
+  });
+
+  router.post('/ai/analyze-profile/:candidateId', requireAuth, requireRoles('ADMIN', 'RRHH', 'SUPERVISOR'), async (req: AuthenticatedRequest, res) => {
+    const db = loadDatabase();
+    const candidate = db.candidates.find((c) => c.id === req.params.candidateId);
+    if (!candidate) {
+      res.status(404).json({ error: 'Candidato no encontrado.' });
+      return;
+    }
+    const position = db.positions.find((p) => p.id === candidate.cargoId);
+    if (!position) {
+      res.status(400).json({ error: 'El candidato no tiene un cargo válido asociado.' });
+      return;
+    }
+    try {
+      const analysis = await analyzeCandidateAgainstPosition(candidate, position);
+      candidate.analisisIA = {
+        ...analysis,
+        analizadoEn: new Date().toISOString(),
+      };
+      appendAuditLog(db, req.user!, 'IA_ANALISIS_PERFIL', 'IA Documental', `Análisis de ajuste de perfil para ${candidate.nombreCompleto}`, candidate.id);
+      saveDatabase(db);
+      res.json({ analisisIA: candidate.analisisIA });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Error al ejecutar análisis de perfil con IA.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  router.post('/ai/compare-candidates', requireAuth, requireRoles('ADMIN', 'RRHH'), async (req: AuthenticatedRequest, res) => {
+    const db = loadDatabase();
+    const { candidateIds, positionTitle } = req.body as { candidateIds?: string[]; positionTitle?: string };
+    if (!Array.isArray(candidateIds) || candidateIds.length < 2) {
+      res.status(400).json({ error: 'Seleccione al menos 2 candidatos para generar la ficha comparativa.' });
+      return;
+    }
+    const selected = db.candidates.filter((c) => candidateIds.includes(c.id));
+    if (selected.length < 2) {
+      res.status(404).json({ error: 'No se encontraron los candidatos seleccionados.' });
+      return;
+    }
+    try {
+      const comparison = await compareCandidatesWithAI(selected, positionTitle || selected[0].cargoTitulo);
+      appendAuditLog(db, req.user!, 'IA_COMPARATIVA', 'IA Documental', `Ficha comparativa generada para ${selected.length} candidatos`);
+      saveDatabase(db);
+      res.json({ comparison });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Error al generar ficha comparativa.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // ---------------- CALENDAR ----------------
+  router.get('/calendar', requireAuth, (_req, res) => {
+    const db = loadDatabase();
+    const events = [...db.calendarEvents].sort((a, b) => a.fechaHora.localeCompare(b.fechaHora));
+    res.json({ events });
+  });
+
+  router.post('/calendar', requireAuth, (req: AuthenticatedRequest, res) => {
+    const db = loadDatabase();
+    const b = req.body as Partial<CalendarEvent>;
+    if (!b.titulo?.trim() || !b.fechaHora || !b.tipo) {
+      res.status(400).json({ error: 'Título, tipo y fecha/hora son obligatorios.' });
+      return;
+    }
+    const candidate = db.candidates.find((c) => c.id === b.candidatoId);
+    const evt: CalendarEvent = {
+      id: `evt-${crypto.randomUUID().slice(0, 6)}`,
+      titulo: b.titulo.trim(),
+      tipo: b.tipo,
+      fechaHora: b.fechaHora,
+      duracionMinutos: Number(b.duracionMinutos) || 45,
+      candidatoId: b.candidatoId || '',
+      candidatoNombre: candidate?.nombreCompleto || b.candidatoNombre || 'General',
+      cargoTitulo: candidate?.cargoTitulo || b.cargoTitulo || '',
+      responsableId: b.responsableId,
+      responsableNombre: b.responsableNombre || req.user!.nombre,
+      modalidad: b.modalidad || 'Presencial',
+      notas: b.notas?.trim() || '',
+      estado: b.estado || 'Programada',
+    };
+    db.calendarEvents.push(evt);
+    appendAuditLog(db, req.user!, 'CREAR_EVENTO_AGENDA', 'Calendario', `${evt.titulo} (${evt.fechaHora})`, evt.id);
+    saveDatabase(db);
+    res.status(201).json({ event: evt });
+  });
+
+  router.put('/calendar/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+    const db = loadDatabase();
+    const evt = db.calendarEvents.find((e) => e.id === req.params.id);
+    if (!evt) {
+      res.status(404).json({ error: 'Evento no encontrado.' });
+      return;
+    }
+    const b = req.body as Partial<CalendarEvent>;
+    if (b.titulo?.trim()) evt.titulo = b.titulo.trim();
+    if (b.tipo) evt.tipo = b.tipo;
+    if (b.fechaHora) evt.fechaHora = b.fechaHora;
+    if (typeof b.duracionMinutos === 'number') evt.duracionMinutos = b.duracionMinutos;
+    if (b.responsableNombre) evt.responsableNombre = b.responsableNombre;
+    if (b.modalidad) evt.modalidad = b.modalidad;
+    if (typeof b.notas === 'string') evt.notas = b.notas;
+    if (b.estado) evt.estado = b.estado;
+    appendAuditLog(db, req.user!, 'ACTUALIZAR_AGENDA', 'Calendario', `${evt.titulo} -> ${evt.estado} (${evt.fechaHora})`, evt.id);
+    saveDatabase(db);
+    res.json({ event: evt });
+  });
+
+  router.delete('/calendar/:id', requireAuth, requireRoles('ADMIN', 'RRHH'), (req: AuthenticatedRequest, res) => {
+    const db = loadDatabase();
+    db.calendarEvents = db.calendarEvents.filter((e) => e.id !== req.params.id);
+    appendAuditLog(db, req.user!, 'ELIMINAR_EVENTO_AGENDA', 'Calendario', `Evento eliminado ${req.params.id}`, req.params.id);
+    saveDatabase(db);
+    res.json({ ok: true });
+  });
+
+  // ---------------- ALERTS & NOTIFICATIONS ----------------
+  router.get('/alerts', requireAuth, (_req, res) => {
+    const db = loadDatabase();
+    res.json({
+      alerts: computeAlerts(db),
+      settings: db.notificationSettings,
+      dispatchLogs: db.emailDispatchLogs,
+    });
+  });
+
+  router.put('/notifications/settings', requireAuth, requireRoles('ADMIN', 'RRHH'), (req: AuthenticatedRequest, res) => {
+    const db = loadDatabase();
+    db.notificationSettings = {
+      ...db.notificationSettings,
+      ...req.body,
+    };
+    appendAuditLog(db, req.user!, 'CONFIG_NOTIFICACIONES', 'Notificaciones', 'Reglas de alerta y correo actualizadas');
+    saveDatabase(db);
+    res.json({ settings: db.notificationSettings });
+  });
+
+  router.post('/notifications/dispatch', requireAuth, requireRoles('ADMIN', 'RRHH'), (req: AuthenticatedRequest, res) => {
+    const db = loadDatabase();
+    const alerts = computeAlerts(db);
+    const log = {
+      id: `eml-${crypto.randomUUID().slice(0, 6)}`,
+      fecha: new Date().toISOString(),
+      destinatarios: db.notificationSettings.correosDestinatarios,
+      asunto: `SIRS MECHARV S.A. — Resumen diario (${alerts.length} alertas activas)`,
+      resumen: `${alerts.filter((a) => a.severidad === 'alta').length} críticas, ${alerts.filter((a) => a.severidad !== 'alta').length} informativas.`,
+      estado: 'Registrado en cola local' as const,
+    };
+    db.emailDispatchLogs.unshift(log);
+    if (db.emailDispatchLogs.length > 50) db.emailDispatchLogs = db.emailDispatchLogs.slice(0, 50);
+    appendAuditLog(db, req.user!, 'DESPACHO_ALERTAS_EMAIL', 'Notificaciones', log.asunto);
+    saveDatabase(db);
+    res.json({ log });
+  });
+
+  // ---------------- SECURITY, AUDIT, RETENTION, BACKUP & WINDOWS LAUNCHER ----------------
+  router.get('/audit-logs', requireAuth, requireRoles('ADMIN', 'RRHH'), (_req, res) => {
+    const db = loadDatabase();
+    res.json({ logs: db.auditLogs });
+  });
+
+  router.get('/retention', requireAuth, requireRoles('ADMIN', 'RRHH'), (_req, res) => {
+    const db = loadDatabase();
+    const cutoff = new Date();
+    cutoff.setMonth(cutoff.getMonth() - db.retentionPolicy.mesesConservacion);
+    const expiredCount = db.candidates.filter(
+      (c) => !c.archivado && c.etapaActual === 'descartado' && new Date(c.fechaUltimoCambioEtapa) < cutoff
+    ).length;
+    res.json({ policy: db.retentionPolicy, expiredCount });
+  });
+
+  router.put('/retention', requireAuth, requireRoles('ADMIN'), (req: AuthenticatedRequest, res) => {
+    const db = loadDatabase();
+    const { mesesConservacion, requerirConsentimiento } = req.body as Partial<SirsDatabase['retentionPolicy']>;
+    if (typeof mesesConservacion === 'number' && mesesConservacion >= 1) {
+      db.retentionPolicy.mesesConservacion = mesesConservacion;
+    }
+    if (typeof requerirConsentimiento === 'boolean') {
+      db.retentionPolicy.requerirConsentimiento = requerirConsentimiento;
+    }
+    db.retentionPolicy.ultimaRevision = new Date().toISOString();
+    appendAuditLog(db, req.user!, 'POLITICA_RETENCION', 'Seguridad', `Conservación: ${db.retentionPolicy.mesesConservacion} meses`);
+    saveDatabase(db);
+    res.json({ policy: db.retentionPolicy });
+  });
+
+  router.post('/retention/purge-expired', requireAuth, requireRoles('ADMIN'), (req: AuthenticatedRequest, res) => {
+    const db = loadDatabase();
+    const cutoff = new Date();
+    cutoff.setMonth(cutoff.getMonth() - db.retentionPolicy.mesesConservacion);
+    let archivedCount = 0;
+    for (const c of db.candidates) {
+      if (!c.archivado && c.etapaActual === 'descartado' && new Date(c.fechaUltimoCambioEtapa) < cutoff) {
+        c.archivado = true;
+        c.rut = 'ANONIMIZADO';
+        c.telefono = 'ANONIMIZADO';
+        c.correo = 'anonimizado@retencion.local';
+        c.domicilio = 'ANONIMIZADO';
+        archivedCount++;
+      }
+    }
+    appendAuditLog(db, req.user!, 'DEPURACION_DATOS', 'Seguridad', `${archivedCount} registros descartados vencidos anonimizados/archivados.`);
+    saveDatabase(db);
+    res.json({ archivedCount });
+  });
+
+  router.get('/system/info', requireAuth, (_req, res) => {
+    const db = loadDatabase();
+    const backups = fs.existsSync(BACKUPS_DIR)
+      ? fs
+          .readdirSync(BACKUPS_DIR)
+          .filter((f) => f.endsWith('.json'))
+          .sort()
+          .reverse()
+          .slice(0, 15)
+      : [];
+    res.json({
+      databasePath: DB_FILE_PATH,
+      databaseDir: DATABASE_DIR,
+      uploadsDir: UPLOADS_DIR,
+      totalFiles: db.files.length,
+      totalCandidates: db.candidates.length,
+      backups,
+    });
+  });
+
+  router.get('/system/backup', requireAuth, requireRoles('ADMIN', 'RRHH'), (req: AuthenticatedRequest, res) => {
+    const db = loadDatabase();
+    const backup = createDatabaseBackup('descarga');
+    appendAuditLog(db, req.user!, 'RESPALDO_DB', 'Sistema', `Respaldo generado: ${backup.filename}`);
+    saveDatabase(db);
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Content-Disposition', `attachment; filename="${backup.filename}"`);
+    res.send(fs.readFileSync(backup.fullPath, 'utf-8'));
+  });
+
+  router.post('/system/restore', requireAuth, requireRoles('ADMIN'), (req: AuthenticatedRequest, res) => {
+    const incoming = req.body as Partial<SirsDatabase>;
+    if (!incoming || !Array.isArray(incoming.candidates) || !Array.isArray(incoming.stages) || !Array.isArray(incoming.positions)) {
+      res.status(400).json({ error: 'Archivo de respaldo inválido. Debe contener candidatos, etapas y cargos.' });
+      return;
+    }
+    createDatabaseBackup('pre_restauracion');
+    const current = loadDatabase();
+    const restored: SirsDatabase = {
+      ...current,
+      ...incoming,
+      // Preserve current users if backup had none so Admin doesn't get locked out
+      users: Array.isArray(incoming.users) && incoming.users.length > 0 ? incoming.users : current.users,
+    } as SirsDatabase;
+    appendAuditLog(restored, req.user!, 'RESTAURAR_DB', 'Sistema', `Base de datos restaurada (${restored.candidates.length} candidatos).`);
+    saveDatabase(restored);
+    res.json({ ok: true, totalCandidates: restored.candidates.length });
+  });
+
+  // Descarga directa de scripts para instalación en C:\SIRS_MECHARV y autoarranque .vbs
+  router.get('/system/launcher/:type', requireAuth, (req, res) => {
+    const type = req.params.type;
+    const launcherDir = path.resolve(process.cwd(), 'local-launcher');
+    const fileMap: Record<string, { file: string; mime: string }> = {
+      vbs: { file: 'Iniciar_SIRS_MECHARV.vbs', mime: 'text/vbscript; charset=utf-8' },
+      bat: { file: 'Instalar_AutoInicio_Windows.bat', mime: 'text/plain; charset=utf-8' },
+      readme: { file: 'LEEME_INSTALACION_C.txt', mime: 'text/plain; charset=utf-8' },
+    };
+    const entry = fileMap[type];
+    if (!entry) {
+      res.status(404).json({ error: 'Archivo de lanzador no encontrado.' });
+      return;
+    }
+    const targetPath = path.resolve(launcherDir, entry.file);
+    if (!targetPath.startsWith(launcherDir + path.sep) || !fs.existsSync(targetPath)) {
+      res.status(404).json({ error: 'Archivo no disponible.' });
+      return;
+    }
+    res.setHeader('Content-Type', entry.mime);
+    res.setHeader('Content-Disposition', `attachment; filename="${entry.file}"`);
+    res.send(fs.readFileSync(targetPath, 'utf-8'));
+  });
+
+  return router;
+}
+
+function buildInitialHiring(candidate: Candidate, pos?: JobPosition): HiringRecord {
+  return {
+    cargoContratar: pos?.titulo || candidate.cargoTitulo,
+    areaDepartamento: pos?.area || candidate.area,
+    centroCosto: pos?.centroCosto || 'CC-100 General',
+    supervisorDirecto: pos?.supervisorNombre || candidate.entrevistaTecnica.supervisorNombre || 'Por asignar',
+    rentaAcordada: candidate.pretensionRenta || pos?.rentaReferencia || 0,
+    fechaIngreso: '',
+    tipoContrato: 'Plazo Fijo',
+    jornadaLaboral: 'Lunes a Viernes 08:30 - 18:00 (44 hrs)',
+    estado: 'Pendiente de documentación',
+    documentos: [
+      { id: `doc-${crypto.randomUUID().slice(0, 5)}`, nombre: 'Cédula de Identidad vigente', requerido: true, recibido: false },
+      { id: `doc-${crypto.randomUUID().slice(0, 5)}`, nombre: 'Certificado de Antecedentes', requerido: true, recibido: false },
+      { id: `doc-${crypto.randomUUID().slice(0, 5)}`, nombre: 'Certificado de Afiliación AFP', requerido: true, recibido: false },
+      { id: `doc-${crypto.randomUUID().slice(0, 5)}`, nombre: 'Certificado Salud (Fonasa / Isapre)', requerido: true, recibido: false },
+      { id: `doc-${crypto.randomUUID().slice(0, 5)}`, nombre: 'Certificado de Título / Estudios', requerido: true, recibido: false },
+      { id: `doc-${crypto.randomUUID().slice(0, 5)}`, nombre: 'Examen Preocupacional', requerido: true, recibido: false },
+      { id: `doc-${crypto.randomUUID().slice(0, 5)}`, nombre: 'Finiquito empleador anterior', requerido: false, recibido: false },
+    ],
+  };
+}
+
+function upsertCalendarEvent(
+  db: SirsDatabase,
+  info: {
+    candidatoId: string;
+    candidatoNombre: string;
+    cargoTitulo: string;
+    tipo: CalendarEvent['tipo'];
+    fechaHora: string;
+    responsableNombre: string;
+    modalidad: CalendarEvent['modalidad'];
+  }
+): void {
+  const existing = db.calendarEvents.find(
+    (e) => e.candidatoId === info.candidatoId && e.tipo === info.tipo && e.estado === 'Programada'
+  );
+  if (existing) {
+    existing.fechaHora = info.fechaHora;
+    existing.responsableNombre = info.responsableNombre;
+    existing.modalidad = info.modalidad;
+  } else {
+    db.calendarEvents.push({
+      id: `evt-${crypto.randomUUID().slice(0, 6)}`,
+      titulo: `${info.tipo} — ${info.candidatoNombre}`,
+      tipo: info.tipo,
+      fechaHora: info.fechaHora,
+      duracionMinutos: 45,
+      candidatoId: info.candidatoId,
+      candidatoNombre: info.candidatoNombre,
+      cargoTitulo: info.cargoTitulo,
+      responsableNombre: info.responsableNombre,
+      modalidad: info.modalidad,
+      notas: 'Agendado desde ficha de etapa.',
+      estado: 'Programada',
+    });
+  }
+}
